@@ -1,0 +1,143 @@
+export const RUNS = 8;
+
+export type BenchmarkModel = { label: string; id: string };
+
+export type OllamaConfig = {
+  baseUrl: string;
+  models: BenchmarkModel[];
+  parallelism: number;
+  timeoutMs: number;
+  options?: Record<string, unknown>;
+};
+
+export type BenchmarkRun = {
+  response: string;
+  ttftMs: number | null;
+  latencyMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  issue: string | null;
+};
+
+type ChatEvent = {
+  error?: string;
+  message?: { content?: string; thinking?: string };
+  done?: boolean;
+  prompt_eval_count?: number;
+  eval_count?: number;
+};
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function post(config: OllamaConfig, endpoint: string, body: object, timeoutMs = config.timeoutMs) {
+  const response = await fetch(`${config.baseUrl}/api/${endpoint}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+    redirect: "error",
+  });
+  if (!response.ok) {
+    throw new Error(`Ollama /api/${endpoint} returned HTTP ${response.status}. ${await response.text()}`);
+  }
+  return response;
+}
+
+export async function checkModels(config: OllamaConfig) {
+  for (const { id } of config.models) {
+    try {
+      const response = await post(config, "show", { model: id }, Math.min(15_000, config.timeoutMs));
+      const model = (await response.json()) as { remote_host?: string; remote_model?: string };
+      if (model.remote_host || model.remote_model || /(?:-cloud|:cloud)$/.test(id)) {
+        throw new Error("Use a model installed for local inference.");
+      }
+    } catch (error) {
+      throw new Error(`Cannot use ${id} at ${config.baseUrl}. ${errorMessage(error)}`);
+    }
+  }
+}
+
+async function* chatEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ChatEvent> {
+  const decoder = new TextDecoder();
+  let pending = "";
+  for await (const chunk of body) {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line.trim()) yield JSON.parse(line) as ChatEvent;
+    }
+  }
+  pending += decoder.decode();
+  if (pending.trim()) yield JSON.parse(pending) as ChatEvent;
+}
+
+function tokenCount(value: number | undefined): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+async function runChat(config: OllamaConfig, model: string, prompt: string): Promise<BenchmarkRun> {
+  const run: BenchmarkRun = {
+    response: "",
+    ttftMs: null,
+    latencyMs: null,
+    inputTokens: null,
+    outputTokens: null,
+    issue: null,
+  };
+  let sawThinking = false;
+  const start = performance.now();
+  const elapsed = () => Math.round((performance.now() - start) * 100) / 100;
+
+  try {
+    const response = await post(config, "chat", {
+      model,
+      messages: [{ role: "user", content: prompt }],
+      stream: true,
+      think: false,
+      options: config.options,
+    });
+    if (!response.body) throw new Error("Ollama returned no stream.");
+
+    for await (const event of chatEvents(response.body)) {
+      if (event.error) throw new Error(event.error);
+      if (event.message?.thinking) sawThinking = true;
+      if (event.message?.content) {
+        run.ttftMs ??= elapsed();
+        run.response += event.message.content;
+      }
+      if (event.done !== true) continue;
+
+      run.latencyMs = elapsed();
+      run.inputTokens = tokenCount(event.prompt_eval_count);
+      run.outputTokens = tokenCount(event.eval_count);
+      const issues = [];
+      if (sawThinking) issues.push("Ollama returned thinking with think=false.");
+      if (run.ttftMs === null) issues.push("Ollama returned no response text.");
+      if (run.inputTokens === null || run.outputTokens === null) issues.push("Ollama omitted token counts.");
+      run.issue = issues.join(" ") || null;
+      return run;
+    }
+    throw new Error("Ollama closed the stream before the final event.");
+  } catch (error) {
+    run.issue = errorMessage(error);
+    return run;
+  }
+}
+
+export async function benchmarkPrompt(config: OllamaConfig, prompt: string) {
+  const results: { model: BenchmarkModel; runs: BenchmarkRun[] }[] = [];
+  for (let offset = 0; offset < config.models.length; offset += config.parallelism) {
+    const models = config.models.slice(offset, offset + config.parallelism);
+    const group = await Promise.all(models.map(async (model) => {
+      const runs: BenchmarkRun[] = [];
+      for (let index = 0; index < RUNS; index += 1) {
+        runs.push(await runChat(config, model.id, prompt));
+      }
+      return { model, runs };
+    }));
+    results.push(...group);
+  }
+  return results;
+}

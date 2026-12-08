@@ -5,7 +5,7 @@ import { Tokenizer as BpeTokenizer } from "ai-tokenizer";
 import * as o200k_base from "ai-tokenizer/encoding/o200k_base";
 import { Result, TaggedError } from "better-result";
 import * as claude_v5 from "../vendor/ai-tokenizer/encoding/claude_v5";
-import type { TokenizerSource } from "./model";
+import { Model, type TokenizerSource } from "./model";
 
 /** Counts the tokens a text costs, without chat-template or BOS/EOS tokens. */
 export type TokenCounter = (text: string) => number;
@@ -73,5 +73,27 @@ export const TokenCounter = {
         );
       }
     }
+  },
+} as const;
+
+export type TokenEnsemble = {
+  counters: { name: string; count: TokenCounter }[];
+  /** Mean token count across every model's tokenizer. */
+  mean: TokenCounter;
+};
+
+export const TokenEnsemble = {
+  /** Loads all six tokenizers. Fails if any one is missing, so the mean always covers the same models. */
+  load: async (): Promise<Result<TokenEnsemble, TokenizerLoadError>> => {
+    const counters: TokenEnsemble["counters"] = [];
+    for (const model of Model.all) {
+      const counter = await TokenCounter.load(model.tokenizer);
+      if (counter.isErr()) return Result.err(counter.error);
+      counters.push({ name: model.name, count: counter.value });
+    }
+    return Result.ok({
+      counters,
+      mean: (text) => counters.reduce((sum, c) => sum + c.count(text), 0) / counters.length,
+    });
   },
 } as const;
