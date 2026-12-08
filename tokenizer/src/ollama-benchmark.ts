@@ -95,14 +95,22 @@ async function runChat(config: OllamaConfig, model: string, prompt: string): Pro
     outputTokens: null,
     issue: null,
   };
-  let sawThinking = false;
+  let raw = "";
+  let firstChunkMs: number | null = null;
+  let answerFrom = -1;
+  let firstAnswerChunkMs: number | null = null;
+  const THINK_OPEN = "<" + "think>";
+  const THINK_CLOSE = "</" + "think>";
   const start = performance.now();
   const elapsed = () => Math.round((performance.now() - start) * 100) / 100;
 
   try {
     const response = await post(config, "chat", {
       model,
-      messages: [{ role: "user", content: prompt }],
+      messages: [
+        { role: "system", content: "Answer the user directly. Do not show your reasoning or chain of thought." },
+        { role: "user", content: prompt },
+      ],
       stream: true,
       think: false,
       options: config.options,
@@ -111,19 +119,36 @@ async function runChat(config: OllamaConfig, model: string, prompt: string): Pro
 
     for await (const event of chatEvents(response.body)) {
       if (event.error) throw new Error(event.error);
-      if (event.message?.thinking) sawThinking = true;
       if (event.message?.content) {
-        run.ttftMs ??= elapsed();
-        run.response += event.message.content;
+        if (firstChunkMs === null) firstChunkMs = elapsed();
+        raw += event.message.content;
+        if (answerFrom < 0) {
+          const close = raw.indexOf(THINK_CLOSE);
+          if (close >= 0) answerFrom = close + THINK_CLOSE.length;
+        }
+        if (answerFrom >= 0 && raw.length > answerFrom && firstAnswerChunkMs === null) {
+          firstAnswerChunkMs = elapsed();
+        }
       }
       if (event.done !== true) continue;
 
       run.latencyMs = elapsed();
       run.inputTokens = tokenCount(event.prompt_eval_count);
       run.outputTokens = tokenCount(event.eval_count);
+      // Hybrid models such as LFM 2.5 ignore think=false and wrap reasoning in
+      // THINK_OPEN..THINK_CLOSE inside content. Keep only the text after the closing
+      // tag, and time TTFT from the first chunk that carried answer text.
+      const close = raw.lastIndexOf(THINK_CLOSE);
+      if (close >= 0) {
+        run.response = raw.slice(close + THINK_CLOSE.length).trim();
+        run.ttftMs = firstAnswerChunkMs;
+      } else {
+        run.response = raw.trim();
+        run.ttftMs = firstChunkMs;
+      }
+      if (run.response.startsWith(THINK_OPEN)) run.response = "";
       const issues = [];
-      if (sawThinking) issues.push("Ollama returned thinking with think=false.");
-      if (run.ttftMs === null) issues.push("Ollama returned no response text.");
+      if (run.ttftMs === null || !run.response) issues.push("Ollama returned no response text.");
       if (run.inputTokens === null || run.outputTokens === null) issues.push("Ollama omitted token counts.");
       run.issue = issues.join(" ") || null;
       return run;

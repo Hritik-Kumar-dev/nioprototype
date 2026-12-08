@@ -26,28 +26,32 @@ function parseSheetLink(link: string) {
 }
 
 function resultLayoutFor(id: string, gid: number | null) {
-  if (id !== "1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo" || gid !== 1167228610) return undefined;
+  if (id !== "1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo" || gid !== 742620296) return undefined;
+  // Results tab: 8 rows per prompt (one per run), 14-column model blocks at
+  // E (Base Model), S (LFM 2.5), AG (Llama 3.1), AU (Mistral 7B), BI (Granite 4.2), BW (LFM3 Omni).
   return {
     firstDataRow: 4,
+    rowsPerPrompt: 8,
     columns: { "LFM 2.5": "S", "Llama 3.1": "AG", "Mistral 7B": "AU", "Granite 4.2": "BI", "LFM3 Omni": "BW" },
   };
 }
 
 type ResultLayout = NonNullable<ReturnType<typeof resultLayoutFor>>;
 
+const BLOCK_HEADERS = [
+  "response", "ttft (ms)", "rating", "input token", "output token", "q (quality)",
+  "baseline ttft", "normalized ttft", "t (latency)", "difficulty", "extra",
+];
+
 function validateResultHeaders(layout: ResultLayout, modelNames: unknown[], headers: unknown[]) {
-  const expected = [
-    ...Array.from({ length: 8 }, (_, index) => `response ${index + 1}`),
-    "ttfl", "difficulty", "rating", "input token", "output token", "extra",
-  ];
+  const expected = BLOCK_HEADERS.map((header) => header.replace(/[^a-z0-9]/g, ""));
   const normalizeName = (value: unknown) => String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
   for (const [model, column] of Object.entries(layout.columns)) {
     const start = [...column].reduce((index, letter) => index * 26 + letter.charCodeAt(0) - 64, 0) - 1;
     const modelName = model === "Mistral 7B" ? "Mistral" : model;
-    const block = headers.slice(start, start + expected.length).map((header) => String(header).trim().toLowerCase());
+    const block = headers.slice(start, start + expected.length).map((header) => normalizeName(header));
     if (!normalizeName(modelNames[start]).startsWith(normalizeName(modelName)) ||
-      block.length !== expected.length || block.some((header, index) =>
-      header !== expected[index] && !(expected[index] === "ttfl" && header === "ttft"))) {
+      block.length !== expected.length || block.some((header, index) => header !== expected[index])) {
       throw new Error(`The ${model} result headers at ${column}${layout.firstDataRow - 1} no longer match the benchmark layout.`);
     }
   }
@@ -96,15 +100,18 @@ function promptSource(
     const firstId = parseRow(firstCell, column);
     const lastId = parseRow(lastCell, column);
     if (lastId < firstId) throw new Error("The last prompt ID must be at least the first prompt ID.");
-    const ids = (await readColumn(idColumn, layout.firstDataRow)).map((value) => Number(value));
+    const span = layout.rowsPerPrompt ?? 1;
+    // Each prompt ID occupies `span` consecutive rows (one per run), so collapse repeats.
+    const rawIds = (await readColumn(idColumn, layout.firstDataRow)).map((value) => Number(value));
+    const ids = rawIds.filter((id, index) => index === 0 || id !== rawIds[index - 1]);
     const offset = ids.indexOf(firstId);
     const count = lastId - firstId + 1;
     const selected = ids.slice(offset, offset + count);
     if (offset === -1 || selected.length !== count || selected.some((id, index) => id !== firstId + index)) {
       throw new Error(`Prompt IDs ${firstId}–${lastId} must appear consecutively in the ID column for a single paste. Use cell addresses to select a Sheet row range.`);
     }
-    const first = layout.firstDataRow + offset;
-    return { first, last: first + count - 1 };
+    const first = layout.firstDataRow + offset * span;
+    return { first, last: first + count * span - 1 };
   }
 
   return {

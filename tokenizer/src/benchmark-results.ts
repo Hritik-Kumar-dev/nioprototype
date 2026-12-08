@@ -36,7 +36,7 @@ async function copyToClipboard(text: string, resultsPath: string) {
 
 type Selection = {
   title?: string;
-  layout?: { firstDataRow: number; columns: Record<string, string> };
+  layout?: { firstDataRow: number; rowsPerPrompt?: number; columns: Record<string, string> };
   first: number;
   last: number;
   headerRow?: number;
@@ -88,23 +88,37 @@ function runCells(run: BenchmarkRun) {
     fitCell(clipboardText(status))];
 }
 
-function sheetRunCells(runs: BenchmarkRun[]) {
-  const responses = runs.map(({ response }) => {
-    const text = clipboardText(response);
-    const suffix = " [Shortened for Sheets. Full text in the results file.]";
-    return text.length > cellLimit
-      ? text.slice(0, cellLimit - suffix.length).replace(/[\uD800-\uDBFF]$/, "") + suffix
-      : text;
-  });
+// Results-tab block: 14 columns per model — 11 used plus the 3-column gap before
+// the next model block. Columns in order: Response, TTFT (ms), Rating, Input Token,
+// Output Token, Q (Quality), Baseline TTFT, Normalized TTFT, T (Latency), Difficulty,
+// Extra, then 3 empty columns. Evaluation columns stay blank for manual scoring.
+const BLOCK_WIDTH = 14;
+
+function sheetRunRow(run: BenchmarkRun) {
+  const extra = run.issue ? `Issue: ${run.issue}` : `Latency (ms) ${run.latencyMs ?? ""}`;
   return [
-    ...responses,
-    JSON.stringify(runs.map(({ ttftMs }) => ttftMs)),
-    "", // Difficulty
+    fitCell(clipboardText(run.response)),
+    run.ttftMs ?? "",
     "", // Rating
-    JSON.stringify(runs.map(({ inputTokens }) => inputTokens)),
-    JSON.stringify(runs.map(({ outputTokens }) => outputTokens)),
-    `Latency (ms) ${JSON.stringify(runs.map(({ latencyMs }) => latencyMs))}`,
+    run.inputTokens ?? "",
+    run.outputTokens ?? "",
+    "", // Q (Quality)
+    "", // Baseline TTFT
+    "", // Normalized TTFT
+    "", // T (Latency)
+    "", // Difficulty
+    fitCell(clipboardText(extra)),
+    "", "", "",
   ];
+}
+
+function promptRowsToOrdered(savedRows: Map<number, SavedRow>, selection: Selection) {
+  const rows: number[] = [];
+  for (const row of selection.promptRows) {
+    if (!savedRows.has(row)) break; // results are saved in prompt order; stop at the first gap
+    rows.push(row);
+  }
+  return rows;
 }
 
 export async function copyResults(file?: string, modelName?: string) {
@@ -124,12 +138,13 @@ export async function copyResults(file?: string, modelName?: string) {
   if (!savedRows.size) throw new Error(`No finished prompts in ${path}.`);
 
   const { last, models, layout } = selection;
-  const first = Math.max(selection.first, layout?.firstDataRow ?? 1);
-  const firstMissing = selection.promptRows.find((row) => !savedRows.has(row));
-  const end = firstMissing === undefined ? last : firstMissing - 1;
-  if (end < first) throw new Error(`No finished prompt rows to paste from ${path}.`);
+  const rowsPerPrompt = layout?.rowsPerPrompt;
+  if (layout && rowsPerPrompt !== 8) {
+    throw new Error("This results file was saved with the old one-row-per-prompt Sheet layout. Re-run the benchmark so the results use the 8-rows-per-prompt tab.");
+  }
 
   let selected = selectModels(models, modelName);
+
   let pasteColumn: string | undefined;
   if (layout) {
     const labels = Object.keys(layout.columns);
@@ -140,36 +155,71 @@ export async function copyResults(file?: string, modelName?: string) {
     }
     pasteColumn = layout.columns[selected[0]!.label];
   }
+
   const headers = selected.flatMap(({ label }) => Array.from({ length: RUNS }, (_, index) =>
     metrics.map((metric) => `${label} Run ${index + 1} ${metric}`),
   ).flat());
-  const modelWidth = layout ? RUNS + 6 : RUNS * metrics.length;
+  const modelWidth = layout ? BLOCK_WIDTH : RUNS * metrics.length;
   const blank = Array<string>(modelWidth).fill("");
-  const tsv = Array.from({ length: end - first + 1 }, (_, offset) => {
-    const row = first + offset;
-    if (!layout && row === selection.headerRow) return headers.join("\t");
-    const saved = savedRows.get(row);
-    return selected.flatMap(({ label }) => {
-      const runs = saved?.results.find(({ model }) => model.label === label)?.runs;
-      if (!runs) return blank;
-      if (runs.length !== RUNS) throw new Error(`Saved row ${row} for ${label} has ${runs.length} responses. Expected ${RUNS}.`);
-      return layout ? sheetRunCells(runs) : runs.flatMap(runCells);
-    }).join("\t");
-  }).join("\n");
+
+  let first: number;
+  let lastOutput: number;
+  let firstMissing: number | undefined;
+  let tsv: string;
+
+  if (layout) {
+    const orderedRows = promptRowsToOrdered(savedRows, selection);
+    if (!orderedRows.length) throw new Error(`No finished prompt rows to paste from ${path}.`);
+    firstMissing = orderedRows.length < selection.promptRows.length
+      ? selection.promptRows[orderedRows.length]
+      : undefined;
+    first = orderedRows[0]!;
+    lastOutput = orderedRows.at(-1)! + 7;
+    // One output row per run: prompt group k, run j lands on sheet row group + j.
+    tsv = Array.from({ length: orderedRows.length * 8 }, (_, index) => {
+      const group = orderedRows[Math.floor(index / 8)]!;
+      const run = index % 8;
+      return selected.flatMap(({ label }) => {
+        const runs = savedRows.get(group)?.results.find(({ model }) => model.label === label)?.runs;
+        if (!runs) return blank;
+        if (runs.length !== RUNS) throw new Error(`Saved row ${group} for ${label} has ${runs.length} responses. Expected ${RUNS}.`);
+        const current = runs[run];
+        return current ? sheetRunRow(current) : blank;
+      }).join("\t");
+    }).join("\n");
+  } else {
+    firstMissing = selection.promptRows.find((row) => !savedRows.has(row));
+    const end = firstMissing === undefined ? last : firstMissing - 1;
+    first = selection.first;
+    if (end < first) throw new Error(`No finished prompt rows to paste from ${path}.`);
+    lastOutput = end;
+    tsv = Array.from({ length: end - first + 1 }, (_, offset) => {
+      const row = first + offset;
+      if (row === selection.headerRow) return headers.join("\t");
+      const saved = savedRows.get(row);
+      return selected.flatMap(({ label }) => {
+        const runs = saved?.results.find(({ model }) => model.label === label)?.runs;
+        if (!runs) return blank;
+        if (runs.length !== RUNS) throw new Error(`Saved row ${row} for ${label} has ${runs.length} responses. Expected ${RUNS}.`);
+        return runs.flatMap(runCells);
+      }).join("\t");
+    }).join("\n");
+  }
 
   const destination = await copyToClipboard(tsv, path);
+  const rowCount = lastOutput - first + 1;
   if (destination.copied) {
-    console.log(`Copied ${end - first + 1} rows by ${selected.length * modelWidth} columns from ${path}.`);
+    console.log(`Copied ${rowCount} rows by ${selected.length * modelWidth} columns from ${path}.`);
   } else {
     const reason = destination.command ? `${destination.command} could not copy to the clipboard.` : "Clipboard copying is unavailable on this platform.";
-    console.log(`${reason} Wrote ${end - first + 1} rows to ${destination.path}. Paste the TSV starting at the cell below.`);
+    console.log(`${reason} Wrote ${rowCount} rows to ${destination.path}. Paste the TSV starting at the cell below.`);
   }
 
   if (pasteColumn) {
-    console.log(`Paste into ${pasteColumn}${first} on the linked Sheet tab. The block covers rows ${first}–${end}.`);
+    console.log(`Paste into ${pasteColumn}${first} on the linked Sheet tab. The block covers rows ${first}–${lastOutput}, one row per run.`);
   } else if (selection.title) {
-    const rows = first === end ? `row ${first}` : `rows ${first}–${end}`;
+    const rows = first === lastOutput ? `row ${first}` : `rows ${first}–${lastOutput}`;
     console.log(`In ${selection.title}, select the first result column on row ${first} and paste. The block covers ${rows}.`);
   }
-  if (firstMissing !== undefined) console.log(`Copied results through row ${end}. The run has pending prompts starting at row ${firstMissing}.`);
+  if (firstMissing !== undefined) console.log(`Copied results through row ${lastOutput}. The run has pending prompts starting at row ${firstMissing}.`);
 }

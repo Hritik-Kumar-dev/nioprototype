@@ -4,19 +4,19 @@ import { copyResults, createResultsFile } from "./src/benchmark-results";
 import { openPromptSheet, openPublicPromptSheet } from "./src/benchmark-sheet";
 import { benchmarkPrompt, checkModels, errorMessage, RUNS, selectModels, type OllamaConfig } from "./src/ollama-benchmark";
 
-const SHEET_URL = "https://docs.google.com/spreadsheets/d/1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo/edit?gid=1167228610#gid=1167228610";
+const SHEET_URL = "https://docs.google.com/spreadsheets/d/1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo/edit?gid=742620296#gid=742620296";
 const GOOGLE_CREDENTIALS_FILE = "";
 const SOURCE_TAB = "";
 const PROMPT_HEADER = "";
-const HEADER_ROW = "";
+const HEADER_ROW = "2";
 
-const OLLAMA_URL = "";
+const OLLAMA_URL = "http://127.0.0.1:11434";
 const OLLAMA_OPTIONS = "";
 const OLLAMA_TIMEOUT_MS = "";
 const PARALLEL_MODELS = "";
 
 const MODEL_IDS = {
-  "LFM 2.5": "",
+  "LFM 2.5": "lfm2.5:latest",
   "Llama 3.1": "",
   "Mistral 7B": "",
   "Granite 4.2": "",
@@ -124,8 +124,19 @@ async function main() {
   } finally {
     await lines.return?.();
   }
-  const { prompts, ...range } = selection;
+  let { prompts, ...range } = selection;
   if (!prompts.length) throw new Error("There are no prompts in that range.");
+  // The results Sheet repeats every prompt once per run (8 rows per prompt). Collapse
+  // consecutive duplicates so each prompt is benchmarked once, keeping the group's first row.
+  const unique: typeof prompts = [];
+  for (const prompt of prompts) {
+    const previous = unique.at(-1);
+    // Skip a row only while it is still inside the previous prompt's 8-row group.
+    if (previous && previous.text.trim() === prompt.text.trim() && prompt.row < previous.row + 8) continue;
+    unique.push(prompt);
+  }
+  unique.length !== prompts.length && console.log(`Collapsed ${prompts.length} prompt rows to ${unique.length} unique prompts.`);
+  prompts = unique;
 
   await checkModels(config);
   const file = await createResultsFile({
