@@ -25,13 +25,32 @@ function parseSheetLink(link: string) {
   return { id, gid: gid === null ? null : Number(gid) };
 }
 
-export function resultLayoutFor(link: string) {
-  const { id, gid } = parseSheetLink(link);
+function resultLayoutFor(id: string, gid: number | null) {
   if (id !== "1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo" || gid !== 1167228610) return undefined;
   return {
     firstDataRow: 4,
     columns: { "LFM 2.5": "S", "Llama 3.1": "AG", "Mistral 7B": "AU", "Granite 4.2": "BI", "LFM3 Omni": "BW" },
   };
+}
+
+type ResultLayout = NonNullable<ReturnType<typeof resultLayoutFor>>;
+
+function validateResultHeaders(layout: ResultLayout, modelNames: unknown[], headers: unknown[]) {
+  const expected = [
+    ...Array.from({ length: 8 }, (_, index) => `response ${index + 1}`),
+    "ttfl", "difficulty", "rating", "input token", "output token", "extra",
+  ];
+  const normalizeName = (value: unknown) => String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+  for (const [model, column] of Object.entries(layout.columns)) {
+    const start = [...column].reduce((index, letter) => index * 26 + letter.charCodeAt(0) - 64, 0) - 1;
+    const modelName = model === "Mistral 7B" ? "Mistral" : model;
+    const block = headers.slice(start, start + expected.length).map((header) => String(header).trim().toLowerCase());
+    if (!normalizeName(modelNames[start]).startsWith(normalizeName(modelName)) ||
+      block.length !== expected.length || block.some((header, index) =>
+      header !== expected[index] && !(expected[index] === "ttfl" && header === "ttft"))) {
+      throw new Error(`The ${model} result headers at ${column}${layout.firstDataRow - 1} no longer match the benchmark layout.`);
+    }
+  }
 }
 
 function parseRow(cell: string, column: string, maxRow?: number) {
@@ -44,13 +63,16 @@ function parseRow(cell: string, column: string, maxRow?: number) {
   return row;
 }
 
+const isPromptId = (value: string) => /^\d+$/.test(value.trim());
+
 function promptSource(
   title: string,
   headers: unknown[],
   config: PromptSheetConfig,
-  readColumn: (index: number, start: number, last: number) => unknown[] | Promise<unknown[]>,
-  maxRow?: number,
+  readColumn: (index: number, start: number, last?: number) => unknown[] | Promise<unknown[]>,
+  options: { maxRow?: number; layout?: ResultLayout } = {},
 ) {
+  const { maxRow, layout } = options;
   const columns = headers.flatMap((value, index) =>
     String(value).trim().toLowerCase() === config.header.toLowerCase() ? [index] : [],
   );
@@ -59,16 +81,40 @@ function promptSource(
     throw new Error(`Expected one "${config.header}" header in row ${config.headerRow} of ${title}. Found ${columns.length}.`);
   }
   const column = columnLetter(index);
+  const idColumn = headers.findIndex((value) => String(value).trim().toLowerCase() === "id");
+
+  async function resolveRows(firstCell: string, lastCell: string) {
+    const [firstIsId, lastIsId] = [isPromptId(firstCell), isPromptId(lastCell)];
+    if (!layout || (!firstIsId && !lastIsId)) {
+      const first = parseRow(firstCell, column, maxRow);
+      const last = parseRow(lastCell, column, maxRow);
+      if (last < first) throw new Error("The last prompt cell must be at or below the first.");
+      return { first, last };
+    }
+    if (!firstIsId || !lastIsId) throw new Error("Enter two prompt IDs or two Sheet cell addresses.");
+    if (idColumn < 0) throw new Error("The benchmark tab needs an ID column to select prompts by ID.");
+    const firstId = parseRow(firstCell, column);
+    const lastId = parseRow(lastCell, column);
+    if (lastId < firstId) throw new Error("The last prompt ID must be at least the first prompt ID.");
+    const ids = (await readColumn(idColumn, layout.firstDataRow)).map((value) => Number(value));
+    const offset = ids.indexOf(firstId);
+    const count = lastId - firstId + 1;
+    const selected = ids.slice(offset, offset + count);
+    if (offset === -1 || selected.length !== count || selected.some((id, index) => id !== firstId + index)) {
+      throw new Error(`Prompt IDs ${firstId}–${lastId} must appear consecutively in the ID column for a single paste. Use cell addresses to select a Sheet row range.`);
+    }
+    const first = layout.firstDataRow + offset;
+    return { first, last: first + count - 1 };
+  }
 
   return {
     title,
     column,
+    layout,
     async readPrompts(firstCell: string, lastCell: string) {
-      const first = parseRow(firstCell, column, maxRow);
-      const last = parseRow(lastCell, column, maxRow);
-      if (last < first) throw new Error("The last prompt cell must be at or below the first.");
+      const { first, last } = await resolveRows(firstCell, lastCell);
       const selection = { first, last, headerRow: config.headerRow };
-      const start = Math.max(first, config.headerRow + 1);
+      const start = Math.max(first, layout?.firstDataRow ?? config.headerRow + 1);
       if (last < start) return { ...selection, prompts: [] };
 
       const values = await readColumn(index, start, last);
@@ -92,8 +138,10 @@ export async function openPublicPromptSheet(link: string, config: PromptSheetCon
     throw new Error("Could not download the Sheet as CSV. Use a link that works without signing in, or set GOOGLE_CREDENTIALS_FILE for a private Sheet.");
   }
   const rows = Dataset.parseCsv((await response.text()).replace(/^\uFEFF/, ""));
+  const layout = resultLayoutFor(id, gid);
+  if (layout) validateResultHeaders(layout, rows[layout.firstDataRow - 3] ?? [], rows[layout.firstDataRow - 2] ?? []);
   return promptSource("the linked Sheet tab", rows[config.headerRow - 1] ?? [], config,
-    (index, start, last) => rows.slice(start - 1, last).map((row) => row[index]));
+    (index, start, last) => rows.slice(start - 1, last).map((row) => row[index]), { layout });
 }
 
 export async function openPromptSheet(api: sheets_v4.Sheets, link: string, config: PromptSheetConfig) {
@@ -113,12 +161,20 @@ export async function openPromptSheet(api: sheets_v4.Sheets, link: string, confi
   if (!title || !maxRow) throw new Error("Could not find the source tab in the spreadsheet.");
   if (config.headerRow > maxRow) throw new Error(`Header row exceeds the ${maxRow} rows in ${title}.`);
 
-  const range = `${quotedTab(title)}!${config.headerRow}:${config.headerRow}`;
+  const layout = resultLayoutFor(id, tab.sheetId ?? null);
+  const resultHeaderRow = layout ? layout.firstDataRow - 1 : config.headerRow;
+  const startHeader = Math.min(config.headerRow, layout ? resultHeaderRow - 1 : resultHeaderRow);
+  const endHeader = Math.max(config.headerRow, resultHeaderRow);
+  const range = `${quotedTab(title)}!${startHeader}:${endHeader}`;
   const header = await api.spreadsheets.values.get({ spreadsheetId: id, range });
-  return promptSource(title, header.data.values?.[0] ?? [], config, async (index, start, last) => {
+  if (layout) validateResultHeaders(layout,
+    header.data.values?.[resultHeaderRow - startHeader - 1] ?? [],
+    header.data.values?.[resultHeaderRow - startHeader] ?? [],
+  );
+  return promptSource(title, header.data.values?.[config.headerRow - startHeader] ?? [], config, async (index, start, last) => {
     const column = columnLetter(index);
-    const range = `${quotedTab(title)}!${column}${start}:${column}${last}`;
+    const range = `${quotedTab(title)}!${column}${start}:${column}${last ?? ""}`;
     const data = await api.spreadsheets.values.get({ spreadsheetId: id, range });
     return (data.data.values ?? []).map(([value]) => value);
-  }, maxRow);
+  }, { maxRow, layout });
 }

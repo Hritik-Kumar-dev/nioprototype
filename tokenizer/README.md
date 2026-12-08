@@ -6,14 +6,15 @@ If the Sheet link opens without signing in, leave `GOOGLE_CREDENTIALS_FILE` blan
 
 ```bash
 npm run tokens:benchmark
+npm run tokens:benchmark -- --model "LFM 2.5"
 npm run tokens:benchmark -- --copy
 npm run tokens:benchmark -- --copy --model "LFM 2.5"
 npm run tokens:benchmark -- --prompt "Why is the sky blue?"
 ```
 
-In Sheet mode, the CLI reads the tab linked by `gid`, or uses the Sheet's default tab for a link without `gid`. It looks for a `Prompt` header in row 1. Enter inclusive row numbers such as `1` and `500`, or cell addresses such as `B2` and `B500` in the prompt column. The CLI saves each finished prompt to a local file under `tokenizer/.cache/ollama-benchmark/`. The single-prompt command saves a file too and prints the runs as JSON. It works without Google credentials.
+On the configured Sheet, enter prompt IDs such as `1` and `500` to benchmark all 500 prompts. Those IDs correspond to the cells `B4:B503`. You can also enter two explicit cell addresses to select Sheet rows. For other Sheets, bare numbers select physical rows. The CLI saves each finished prompt to a local file under `tokenizer/.cache/ollama-benchmark/`. The single-prompt command saves a file too and prints the runs as JSON. It works without Google credentials.
 
-On macOS, `--copy` loads the latest results file. For the configured Sheet, prompts start at `B4` and the model blocks begin at `S`, `AG`, `AU`, `BI` and `BW`. The command prints the exact starting cell. Use `--model` to copy a single block, or copy adjacent blocks together. For an earlier run, add `--file /absolute/path/to/run.ndjson`. Blank prompt rows stay in place.
+`--copy` loads the latest results file into the clipboard using Windows PowerShell, macOS `pbcopy` or Linux `xclip`. If copying fails, the CLI saves a `.tsv` beside the results file. The model blocks begin at `S`, `AG`, `AU`, `BI` and `BW`. Click the exact starting cell printed by the command once, then press Ctrl+V or ⌘V. For example, LFM 2.5 results for IDs `1` through `500` start at `S4` and end on row `503`. Use `--model` to copy a single block, or copy adjacent blocks together. For an earlier run, add `--file /absolute/path/to/run.ndjson`. Blank prompt rows stay in place.
 
 Each block fills Response 1–8, puts eight TTFT values in `TTFL`, eight counts each in `Input Token` and `Output Token`, and eight latency values in `Extra`. Timings are in milliseconds and values follow run order. The grid includes empty `Difficulty` and `Rating` cells. Paste only over cells you intend to replace. Other Sheets and single-prompt runs use the full 48-column grid per model, with six fields per run. For every layout, embedded line breaks and tabs appear as `\n` and `\t`, and the local results file keeps the original text.
 

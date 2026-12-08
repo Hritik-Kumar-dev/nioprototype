@@ -1,8 +1,8 @@
 import { parseArgs } from "node:util";
 import { auth, sheets } from "@googleapis/sheets";
 import { copyResults, createResultsFile } from "./src/benchmark-results";
-import { openPromptSheet, openPublicPromptSheet, resultLayoutFor } from "./src/benchmark-sheet";
-import { benchmarkPrompt, checkModels, errorMessage, RUNS, type OllamaConfig } from "./src/ollama-benchmark";
+import { openPromptSheet, openPublicPromptSheet } from "./src/benchmark-sheet";
+import { benchmarkPrompt, checkModels, errorMessage, RUNS, selectModels, type OllamaConfig } from "./src/ollama-benchmark";
 
 const SHEET_URL = "https://docs.google.com/spreadsheets/d/1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo/edit?gid=1167228610#gid=1167228610";
 const GOOGLE_CREDENTIALS_FILE = "";
@@ -29,7 +29,7 @@ function positiveInt(name: string, setting: string, fallback: number) {
   return value;
 }
 
-function readConfig(): OllamaConfig {
+function readConfig(modelName?: string): OllamaConfig {
   const models = Object.entries(MODEL_IDS).flatMap(([label, id]) => id.trim() ? [{ label, id: id.trim() }] : []);
   if (!models.length) throw new Error("Set at least one entry in MODEL_IDS in tokenizer/benchmark.ts.");
 
@@ -50,7 +50,7 @@ function readConfig(): OllamaConfig {
 
   return {
     baseUrl: baseUrl.replace(/\/+$/, ""),
-    models,
+    models: selectModels(models, modelName),
     options,
     parallelism: positiveInt("PARALLEL_MODELS", PARALLEL_MODELS, 2),
     timeoutMs: positiveInt("OLLAMA_TIMEOUT_MS", OLLAMA_TIMEOUT_MS, 600_000),
@@ -68,7 +68,8 @@ async function main() {
   if (values.help) {
     console.log("Run `bun run benchmark` to benchmark a Google Sheets range and save results locally.\n" +
       "Run `bun run benchmark --prompt \"Your prompt\"` to benchmark one prompt without Google Sheets.\n" +
-      "Run `bun run benchmark --copy` to copy the latest saved results. Use `--model <name>` to copy one model or `--file <path>` to choose a run.\n" +
+      "Run `bun run benchmark --copy` to copy the latest saved results. Use `--file <path>` to choose a run.\n" +
+      "Use `--model <name>` to benchmark or copy results for one configured model.\n" +
       "Set your Ollama model IDs and Sheet URL at the top of tokenizer/benchmark.ts.");
     return;
   }
@@ -77,8 +78,8 @@ async function main() {
     await copyResults(values.file, values.model);
     return;
   }
-  if (values.file !== undefined || values.model !== undefined) throw new Error("Use --file and --model with --copy.");
-  const config = readConfig();
+  if (values.file !== undefined) throw new Error("Use --file with --copy.");
+  const config = readConfig(values.model);
 
   if (values.prompt !== undefined) {
     if (!values.prompt.trim()) throw new Error("Enter a non-empty prompt.");
@@ -111,13 +112,14 @@ async function main() {
   const lines = console[Symbol.asyncIterator]();
   let selection: Awaited<ReturnType<typeof source.readPrompts>>;
   try {
-    console.log(`Reading prompts from column ${source.column} in ${source.title}. Enter row numbers or cell addresses.`);
-    process.stdout.write("First prompt cell: ");
+    const rangeHelp = source.layout ? "Enter prompt IDs or two Sheet cell addresses." : "Enter row numbers or cell addresses.";
+    console.log(`Reading prompts from column ${source.column} in ${source.title}. ${rangeHelp}`);
+    process.stdout.write("First prompt: ");
     const first = (await lines.next()).value;
-    if (!first) throw new Error("A first prompt cell is required.");
-    process.stdout.write("Last prompt cell (inclusive): ");
+    if (!first) throw new Error("A first prompt is required.");
+    process.stdout.write("Last prompt (inclusive): ");
     const last = (await lines.next()).value;
-    if (!last) throw new Error("A last prompt cell is required.");
+    if (!last) throw new Error("A last prompt is required.");
     selection = await source.readPrompts(first, last);
   } finally {
     await lines.return?.();
@@ -129,12 +131,12 @@ async function main() {
   const file = await createResultsFile({
     ...range,
     title: source.title,
-    layout: sheetConfig.tab ? undefined : resultLayoutFor(link),
+    layout: source.layout,
     models: config.models,
     promptRows: prompts.map(({ row }) => row),
   });
   const requestCount = prompts.length * config.models.length * RUNS;
-  console.log(`${requestCount} requests for ${prompts.length} prompts across ${config.models.length} models.`);
+  console.log(`${requestCount} requests for ${prompts.length} prompts across ${config.models.length} models, using Sheet rows ${range.first}–${range.last}.`);
   console.log(`Saving to ${file.path}`);
 
   let issueCount = 0;

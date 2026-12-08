@@ -2,6 +2,15 @@ export const RUNS = 8;
 
 export type BenchmarkModel = { label: string; id: string };
 
+export function selectModels(models: BenchmarkModel[], name?: string): BenchmarkModel[] {
+  if (name === undefined) return models;
+  const value = name.trim();
+  const matches = models.filter(({ label, id }) => label.toLowerCase() === value.toLowerCase() || id === value);
+  if (!matches.length) throw new Error(`No model matches "${name}". Choose ${models.map(({ label }) => label).join(", ")}.`);
+  if (matches.length > 1) throw new Error("Use the model's display name to select one model.");
+  return matches;
+}
+
 export type OllamaConfig = {
   baseUrl: string;
   models: BenchmarkModel[];

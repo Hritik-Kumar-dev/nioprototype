@@ -1,22 +1,37 @@
 import { appendFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { RUNS, type benchmarkPrompt, type BenchmarkModel, type BenchmarkRun } from "./ollama-benchmark";
+import { RUNS, selectModels, type benchmarkPrompt, type BenchmarkModel, type BenchmarkRun } from "./ollama-benchmark";
 
 type ClipboardCommand = { file: string; args: string[] };
 
-function clipboardCommand(): ClipboardCommand {
-  if (process.platform === "darwin") return { file: "pbcopy", args: [] };
-  if (process.platform === "win32") return { file: "clip", args: [] };
-  return { file: "xclip", args: ["-selection", "clipboard"] };
+export function clipboardCommand(platform: NodeJS.Platform): ClipboardCommand | undefined {
+  if (platform === "darwin") return { file: "pbcopy", args: [] };
+  if (platform === "linux") return { file: "xclip", args: ["-selection", "clipboard"] };
+  if (platform === "win32") return {
+    file: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-Command", [
+      "$ErrorActionPreference = 'Stop'",
+      "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)",
+      "Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+    ].join("; ")],
+  };
 }
 
-async function copyToClipboard(text: string): Promise<string> {
-  const command = clipboardCommand();
-  const copy = Bun.spawn([command.file, ...command.args], { stdin: new Blob([text]), stdout: "ignore", stderr: "inherit" });
-  if (await copy.exited === 0) return "clipboard";
-  const fallback = resolve("benchmark-results.tsv");
-  await writeFile(fallback, text);
-  return fallback;
+async function copyToClipboard(text: string, resultsPath: string) {
+  const command = clipboardCommand(process.platform);
+  const executable = command && Bun.which(command.file);
+  if (command && executable) {
+    try {
+      const input = process.platform === "win32" ? text.replaceAll("\n", "\r\n") : text;
+      const copy = Bun.spawn([executable, ...command.args], { stdin: new Blob([input]), stdout: "ignore", stderr: "inherit" });
+      if (await copy.exited === 0) return { copied: true } as const;
+    } catch (error) {
+      console.error(`Could not start ${command.file}.`, error);
+    }
+  }
+  const path = resultsPath.replace(/(?:\.ndjson)?$/i, ".tsv");
+  await writeFile(path, text);
+  return { copied: false, path, command: command?.file } as const;
 }
 
 type Selection = {
@@ -114,9 +129,7 @@ export async function copyResults(file?: string, modelName?: string) {
   const end = firstMissing === undefined ? last : firstMissing - 1;
   if (end < first) throw new Error(`No finished prompt rows to paste from ${path}.`);
 
-  let selected = models.filter(({ label, id }) => !modelName || label.toLowerCase() === modelName.toLowerCase() || id === modelName);
-  if (!selected.length) throw new Error(`No saved results for ${modelName}. Choose ${models.map(({ label }) => label).join(", ")}.`);
-  if (modelName && selected.length > 1) throw new Error("Use the model's display name to select one results block.");
+  let selected = selectModels(models, modelName);
   let pasteColumn: string | undefined;
   if (layout) {
     const labels = Object.keys(layout.columns);
@@ -139,15 +152,17 @@ export async function copyResults(file?: string, modelName?: string) {
     return selected.flatMap(({ label }) => {
       const runs = saved?.results.find(({ model }) => model.label === label)?.runs;
       if (!runs) return blank;
+      if (runs.length !== RUNS) throw new Error(`Saved row ${row} for ${label} has ${runs.length} responses. Expected ${RUNS}.`);
       return layout ? sheetRunCells(runs) : runs.flatMap(runCells);
     }).join("\t");
   }).join("\n");
 
-  const destination = await copyToClipboard(tsv);
-  if (destination === "clipboard") {
+  const destination = await copyToClipboard(tsv, path);
+  if (destination.copied) {
     console.log(`Copied ${end - first + 1} rows by ${selected.length * modelWidth} columns from ${path}.`);
   } else {
-    console.log(`No clipboard tool found (install xclip on Linux, pbcopy is built into macOS). Wrote ${end - first + 1} rows to ${destination} — paste its contents starting at the cell below.`);
+    const reason = destination.command ? `${destination.command} could not copy to the clipboard.` : "Clipboard copying is unavailable on this platform.";
+    console.log(`${reason} Wrote ${end - first + 1} rows to ${destination.path}. Paste the TSV starting at the cell below.`);
   }
 
   if (pasteColumn) {
