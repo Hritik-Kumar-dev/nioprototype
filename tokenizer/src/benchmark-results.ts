@@ -17,7 +17,7 @@ export function clipboardCommand(platform: NodeJS.Platform): ClipboardCommand | 
   };
 }
 
-async function copyToClipboard(text: string, resultsPath: string) {
+export async function copyToClipboard(text: string, path: string) {
   const command = clipboardCommand(process.platform);
   const executable = command && Bun.which(command.file);
   if (command && executable) {
@@ -29,7 +29,6 @@ async function copyToClipboard(text: string, resultsPath: string) {
       console.error(`Could not start ${command.file}.`, error);
     }
   }
-  const path = resultsPath.replace(/(?:\.ndjson)?$/i, ".tsv");
   await writeFile(path, text);
   return { copied: false, path, command: command?.file } as const;
 }
@@ -205,7 +204,7 @@ export async function copyResults(file?: string, modelName?: string) {
     }).join("\n");
   }
 
-  const destination = await copyToClipboard(tsv, path);
+  const destination = await copyToClipboard(tsv, path.replace(/(?:\.ndjson)?$/i, ".tsv"));
   const rowCount = lastOutput - first + 1;
   if (destination.copied) {
     console.log(`Copied ${rowCount} rows by ${selected.length * modelWidth} columns from ${path}.`);

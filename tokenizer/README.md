@@ -14,7 +14,7 @@ npm run tokens:benchmark -- --prompt "Why is the sky blue?"
 
 On the configured Sheet, enter prompt IDs such as `1` and `500` to benchmark all 500 prompts, or two cell addresses such as `B4` and `B43`. Each prompt occupies eight consecutive rows in the results tab (one row per run); the CLI collapses them so each prompt is benchmarked once. The CLI saves each finished prompt to a local file under `tokenizer/.cache/ollama-benchmark/`. The single-prompt command saves a file too and prints the runs as JSON. It works without Google credentials.
 
-The results tab has one row per run. Model blocks are 14 columns wide at `S` (LFM 2.5), `AG` (Llama 3.1), `AU` (Mistral 7B), `BI` (Granite 4.2) and `BW` (LFM3 Omni). For each run, `--copy` fills `Response`, `TTFT (ms)`, `Input Token` and `Output Token`, puts total latency in `Extra`, and leaves the evaluation columns blank for scoring. `--copy` uses Windows PowerShell, macOS `pbcopy` or Linux `xclip`; if none works it saves a `.tsv` file beside the results. The command prints the exact paste cell. Use `--model` to copy a single block, or copy adjacent blocks together. For an earlier run, add `--file /absolute/path/to/run.ndjson`.
+The results tab has one row per run. Model blocks are 11 columns wide at `P` (LFM 2.5), `AA` (Llama 3.1), `AL` (Mistral 7B), `AW` (Granite 4.2) and `BH` (LFM3 Omni). For each run, `--copy` fills `Response`, `TTFT (ms)`, `Input Token` and `Output Token`, puts total latency in `Extra`, and leaves the evaluation columns blank for scoring. `--copy` uses Windows PowerShell, macOS `pbcopy` or Linux `xclip`. If the clipboard is unavailable, it saves a `.tsv` file beside the results. The command prints the exact paste cell. Use `--model` to copy a single block, or copy adjacent blocks together. For an earlier run, add `--file /absolute/path/to/run.ndjson`.
 
 The CLI sends eight independent chat requests per prompt and model, with `think: false` on every request, and a system prompt telling the model to answer directly. Hybrid models such as LFM 2.5 still wrap their reasoning in think tags inside the response content; the CLI keeps only the text after the closing tag and times TTFT from the first answer chunk. TTFT and latency are client wall time in milliseconds and can include Ollama queueing and model loading. Each failed run stays in its original slot with its error and any partial response.
 
@@ -37,6 +37,50 @@ Token counts come from the loaded model's tokenizer via `prompt_eval_count` and 
 | `SOURCE_TAB` | Overrides the tab name for a private Sheet using a credentials file. For links that open without signing in, use the URL of the tab you want. |
 | `PROMPT_HEADER` | `Prompt` |
 | `HEADER_ROW` | `1` |
+
+## Answer quality judge
+
+Add `OPENAI_API_KEY` to the root `.env`. The judge uses OpenAI GPT-6 Luna and defaults to the benchmark CLI's [Restructured Data Set tab](https://docs.google.com/spreadsheets/d/1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo/edit?gid=742620296). Set `JUDGE_SHEET_URL` in the same file to use another link-accessible benchmark tab.
+
+```bash
+npm run tokens:judge -- --list --from 1 --to 5
+npm run tokens:judge -- --model "LFM 2.5"
+npm run tokens:judge -- --copy --model "LFM 2.5"
+npm run tokens:judge -- --model "Llama 3.1" --from 1 --to 5
+npm run tokens:judge -- --copy --model "Llama 3.1"
+```
+
+Pass the model name and the judge finds its response block and Rating column from the tab headers. It scans for filled responses whose ratings are missing, including new prompts and gaps inside earlier runs. It prints how many answers still need ratings before calling OpenAI. Once the ratings are pasted into Sheets, later runs skip those answers. Use `--from` and `--to` to limit grading to an inclusive range of prompt IDs. Run `--list` to inspect what still needs ratings without an API key.
+
+Luna evaluates each available answer against the original prompt and a shared rubric for correctness, relevance, completeness, instruction following, and clarity. Scores are integers from 1 to 5. The judge sees anonymous answers without TTFT, token counts, or model names. The JSON in `tokenizer/.cache/judge/` keeps a score and short reason for each run, plus the highest score for each prompt in that run.
+
+Paste into the cell printed by `--copy`. On Restructured Data Set, the command copies one numeric rating per response row. Tabs with eight responses per prompt row receive one eight-slot array per prompt. The copy command rechecks the Sheet and preserves existing ratings. If existing ratings separate the new ones into multiple blocks, paste the first block and run the copy command again for the next block. Use `--from` and `--to` with `--copy` to paste a smaller range. If the clipboard is unavailable, the command saves the same data as TSV.
+
+The copy command uses the latest saved ratings for the named model on the configured tab. Pass `--file /absolute/path/to/results.json` to copy an earlier run for that tab or, without `--copy`, to resume from it. The judge checks that the source answers are the same, then checkpoints into a new JSON file.
+
+## Sheet metrics
+
+Run one flag at a time. The command copies one column and prints the exact paste cell. `--from` and `--to` accept inclusive Sheet cells or physical row numbers. A cell inside a model block identifies the model. When using row numbers, pass `--model`. The default starts at row 4 and stops at the last computable value. Add `--dry-run` to check the range without changing the clipboard.
+
+```bash
+npm run tokens:metrics -- --quality --from BM4 --to BM20
+npm run tokens:metrics -- --baseline-ttft --model "LFM3 Omni"
+npm run tokens:metrics -- --normalized-ttft --model "LFM3 Omni"
+npm run tokens:metrics -- --latency --model "LFM3 Omni"
+npm run tokens:metrics -- --difficulty --model "LFM3 Omni"
+```
+
+| Flag | Calculation | LFM3 Omni destination |
+| --- | --- | --- |
+| `--quality` | Q = (5 − that run's rating) / 4 | BM |
+| `--baseline-ttft` | Median TTFT for that prompt ID and model | BN |
+| `--normalized-ttft` | That run's TTFT / its group baseline | BO |
+| `--latency` | T = min(1, max(0, normalized TTFT − 1)) | BP |
+| `--difficulty` | Mean of the prompt's valid per-run scores (0.8 × Q + 0.2 × T) | BQ |
+
+Quality and latency use each run's individual rating and timing. Difficulty averages the runs with both inputs for the same prompt ID and model, then repeats that score on its recorded response rows. The average includes qualifying runs outside the paste range for the same prompt. `--mean-rating` optionally copies the arithmetic mean of available ratings at the first row of each prompt. `--total-latency` extracts end-to-end milliseconds from Extra. These two exports are for a separate column because the model block has no dedicated destination for them.
+
+The baseline uses every valid TTFT for the same prompt ID in the selected model block, even when copying only part of that prompt's rows. All eight runs share one baseline when they have valid TTFTs. The median averages the fourth and fifth values after sorting those eight TTFTs. The T formula uses the recorded TTFT column. Total latency in Extra includes time after the first token. Missing or malformed inputs leave a blank result and keep later rows aligned.
 
 ## Difficulty score
 

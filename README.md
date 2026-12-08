@@ -36,3 +36,15 @@ npm run tokens -- --copy  # copy the saved results for pasting
 ```
 
 See [tokenizer/README.md](tokenizer/README.md) for configuration and Sheet columns.
+
+## Answer quality judge
+
+The judge defaults to the Restructured Data Set tab. Use `--list` to see the model names, source cells, and Rating columns. Add `OPENAI_API_KEY` to the root `.env`, then use `--model` to grade and copy one model at a time.
+
+```bash
+npm run tokens:judge -- --list --from 1 --to 5
+npm run tokens:judge -- --model "LFM 2.5"
+npm run tokens:judge -- --copy --model "LFM 2.5"
+```
+
+See the [judge commands and rating format](tokenizer/README.md#answer-quality-judge).

@@ -17,6 +17,8 @@
   "scripts": {
     "start": "bun benchmark.ts",
     "benchmark": "bun benchmark.ts",
+    "judge": "bun --env-file=../.env judge.ts",
+    "metrics": "bun --env-file=../.env sheet-metrics.ts",
     "difficulty": "bun difficulty.ts",
     "calibrate": "bun calibrate.ts",
     "recompute": "bun recompute.ts",

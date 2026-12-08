@@ -3,7 +3,9 @@ import { Dataset } from "./dataset";
 
 type PromptSheetConfig = { tab?: string; header: string; headerRow: number };
 
-function columnLetter(index: number): string {
+export const RESTRUCTURED_SHEET = "https://docs.google.com/spreadsheets/d/1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo/edit?gid=742620296";
+
+export function columnLetter(index: number): string {
   let column = "";
   for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) {
     column = String.fromCharCode(65 + (n - 1) % 26) + column;
@@ -11,11 +13,15 @@ function columnLetter(index: number): string {
   return column;
 }
 
+export function columnIndex(column: string): number {
+  return [...column.toUpperCase()].reduce((index, letter) => index * 26 + letter.charCodeAt(0) - 64, 0) - 1;
+}
+
 function quotedTab(title: string): string {
   return `'${title.replaceAll("'", "''")}'`;
 }
 
-function parseSheetLink(link: string) {
+export function parseSheetLink(link: string) {
   const url = URL.parse(link);
   const id = url?.pathname.match(/^\/spreadsheets\/(?:u\/\d+\/)?d\/([\w-]+)(?:\/|$)/)?.[1];
   if (url?.origin !== "https://docs.google.com" || !id) throw new Error("Enter a Google Sheets link.");
@@ -50,7 +56,7 @@ function validateResultHeaders(layout: ResultLayout, _modelGroupLabels: unknown[
   const expected = BLOCK_HEADERS.map((header) => header.replace(/[^a-z0-9]/g, ""));
   const normalize = (value: unknown) => String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
   for (const [model, column] of Object.entries(layout.columns)) {
-    const start = [...column].reduce((index, letter) => index * 26 + letter.charCodeAt(0) - 64, 0) - 1;
+    const start = columnIndex(column);
     const block = headers.slice(start, start + expected.length).map((h) => normalize(h));
     if (block.length !== expected.length || block.some((h, idx) => h !== expected[idx])) {
       throw new Error(`The ${model} result headers at ${column}${layout.firstDataRow - 1} no longer match the benchmark layout.`);
@@ -135,8 +141,7 @@ function promptSource(
   };
 }
 
-export async function openPublicPromptSheet(link: string, config: PromptSheetConfig) {
-  if (config.tab) throw new Error("For a link-accessible Sheet, clear SOURCE_TAB and copy the URL of the tab you want to benchmark.");
+export async function readPublicSheetRows(link: string) {
   const { id, gid } = parseSheetLink(link);
   const url = new URL(`https://docs.google.com/spreadsheets/d/${id}/export?format=csv`);
   if (gid !== null) url.searchParams.set("gid", String(gid));
@@ -145,7 +150,13 @@ export async function openPublicPromptSheet(link: string, config: PromptSheetCon
   if (!response.ok || !response.headers.get("content-type")?.startsWith("text/csv")) {
     throw new Error("Could not download the Sheet as CSV. Use a link that works without signing in, or set GOOGLE_CREDENTIALS_FILE for a private Sheet.");
   }
-  const rows = Dataset.parseCsv((await response.text()).replace(/^\uFEFF/, ""));
+  return Dataset.parseCsv((await response.text()).replace(/^\uFEFF/, ""));
+}
+
+export async function openPublicPromptSheet(link: string, config: PromptSheetConfig) {
+  if (config.tab) throw new Error("For a link-accessible Sheet, clear SOURCE_TAB and copy the URL of the tab you want to benchmark.");
+  const { id, gid } = parseSheetLink(link);
+  const rows = await readPublicSheetRows(link);
   const layout = resultLayoutFor(id, gid);
   if (layout) validateResultHeaders(layout, rows[layout.firstDataRow - 4] ?? [], rows[layout.firstDataRow - 2] ?? []);
   return promptSource("the linked Sheet tab", rows[config.headerRow - 1] ?? [], config,
