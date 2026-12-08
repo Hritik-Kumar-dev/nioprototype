@@ -6,7 +6,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { Dataset } from "./src/dataset";
 import { Difficulty, type DifficultyModel, type Evaluation } from "./src/difficulty";
-import { TokenEnsemble, type TokenCounter } from "./src/token-counter";
+import { loadCalibrationTokenCount, type TokenCounter } from "./src/token-counter";
 
 const DATASET = join(import.meta.dir, "data", "difficulty-dataset.csv");
 const MODEL_DIR = join(import.meta.dir, "model");
@@ -17,9 +17,9 @@ if (rows.isErr()) {
   process.exit(1);
 }
 
-const ensemble = await TokenEnsemble.load();
-if (ensemble.isErr()) {
-  console.error(ensemble.error.message);
+const calibrationCount = await loadCalibrationTokenCount();
+if (calibrationCount.isErr()) {
+  console.error(calibrationCount.error.message);
   process.exit(1);
 }
 
@@ -28,7 +28,7 @@ const cache = new Map<string, number>();
 const count: TokenCounter = (text) => {
   const hit = cache.get(text);
   if (hit !== undefined) return hit;
-  const n = ensemble.value.mean(text);
+  const n = calibrationCount.value(text);
   cache.set(text, n);
   return n;
 };

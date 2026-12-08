@@ -6,7 +6,7 @@
  */
 import { join } from "node:path";
 import { Difficulty } from "./src/difficulty";
-import { TokenEnsemble } from "./src/token-counter";
+import { loadCalibrationTokenCount } from "./src/token-counter";
 
 const MODEL = join(import.meta.dir, "model", "difficulty-model.json");
 
@@ -26,14 +26,14 @@ if (model.isErr()) {
   console.error(model.error.message);
   process.exit(1);
 }
-const ensemble = await TokenEnsemble.load();
-if (ensemble.isErr()) {
-  console.error(ensemble.error.message);
+const count = await loadCalibrationTokenCount();
+if (count.isErr()) {
+  console.error(count.error.message);
   process.exit(1);
 }
 
 const { weights, tiers, holdout } = model.value;
-const b = Difficulty.score(model.value, prompt, ensemble.value.mean);
+const b = Difficulty.score(model.value, prompt, count.value);
 const f = (n: number, d = 3) => (n >= 0 ? " " : "") + n.toFixed(d);
 const pct = (p: number) => `${(p * 100).toFixed(1)}%`;
 
@@ -46,8 +46,7 @@ for (const t of shown) {
 }
 console.log(`   type term = Σ P·base = ${f(b.terms.type)}\n`);
 
-console.log("2. Length  (tokens, averaged over six tokenizers)");
-console.log(`   ${ensemble.value.counters.map((c) => `${c.name} ${c.count(prompt)}`).join(" · ")}`);
+console.log("2. Length  (calibrated mean token count)");
 console.log(
   `   T = ${b.tokens.toFixed(1)}   term = ${weights.tokens.toFixed(3)} × (ln(1+${b.tokens.toFixed(1)}) − ${weights.center.logTokens.toFixed(3)}) = ${f(b.terms.tokens)}\n`,
 );

@@ -1,4 +1,7 @@
 import type { sheets_v4 } from "@googleapis/sheets";
+import { Dataset } from "./dataset";
+
+type PromptSheetConfig = { tab?: string; header: string; headerRow: number };
 
 function columnLetter(index: number): string {
   let column = "";
@@ -22,39 +25,33 @@ function parseSheetLink(link: string) {
   return { id, gid: gid === null ? null : Number(gid) };
 }
 
-function parseRow(cell: string, column: string, maxRow: number) {
+export function resultLayoutFor(link: string) {
+  const { id, gid } = parseSheetLink(link);
+  if (id !== "1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo" || gid !== 1167228610) return undefined;
+  return {
+    firstDataRow: 4,
+    columns: { "LFM 2.5": "S", "Llama 3.1": "AG", "Mistral 7B": "AU", "Granite 4.2": "BI", "LFM3 Omni": "BW" },
+  };
+}
+
+function parseRow(cell: string, column: string, maxRow?: number) {
   const match = cell.trim().toUpperCase().match(/^\$?([A-Z]+)?\$?([1-9]\d*)$/);
   const row = Number(match?.[2]);
-  if (!match || (match[1] && match[1] !== column) || row > maxRow) {
-    throw new Error(`Enter a row number from 1 to ${maxRow} or a cell in column ${column}.`);
+  if (!match || (match[1] && match[1] !== column) || !Number.isSafeInteger(row) || (maxRow !== undefined && row > maxRow)) {
+    const bounds = maxRow === undefined ? "a positive row number" : `a row number from 1 to ${maxRow}`;
+    throw new Error(`Enter ${bounds} or a cell in column ${column}.`);
   }
   return row;
 }
 
-export async function openPromptSheet(api: sheets_v4.Sheets, link: string, config: {
-  tab?: string;
-  header: string;
-  headerRow: number;
-}) {
-  const { id, gid } = parseSheetLink(link);
-  const document = await api.spreadsheets.get({
-    spreadsheetId: id,
-    fields: "sheets(properties(sheetId,title,sheetType,hidden,gridProperties(rowCount)))",
-  });
-  const tabs = (document.data.sheets ?? []).flatMap(({ properties }) =>
-    properties?.sheetType === "GRID" ? [properties] : [],
-  );
-  const tab = config.tab ? tabs.find(({ title }) => title === config.tab)
-    : gid === null ? tabs.find(({ hidden }) => !hidden)
-    : tabs.find(({ sheetId }) => sheetId === gid);
-  const title = tab?.title;
-  const maxRow = tab?.gridProperties?.rowCount;
-  if (!title || !maxRow) throw new Error("Could not find the source tab in the spreadsheet.");
-  if (config.headerRow > maxRow) throw new Error(`Header row exceeds the ${maxRow} rows in ${title}.`);
-
-  const range = `${quotedTab(title)}!${config.headerRow}:${config.headerRow}`;
-  const header = await api.spreadsheets.values.get({ spreadsheetId: id, range });
-  const columns = (header.data.values?.[0] ?? []).flatMap((value, index) =>
+function promptSource(
+  title: string,
+  headers: unknown[],
+  config: PromptSheetConfig,
+  readColumn: (index: number, start: number, last: number) => unknown[] | Promise<unknown[]>,
+  maxRow?: number,
+) {
+  const columns = headers.flatMap((value, index) =>
     String(value).trim().toLowerCase() === config.header.toLowerCase() ? [index] : [],
   );
   const [index] = columns;
@@ -74,14 +71,54 @@ export async function openPromptSheet(api: sheets_v4.Sheets, link: string, confi
       const start = Math.max(first, config.headerRow + 1);
       if (last < start) return { ...selection, prompts: [] };
 
-      const range = `${quotedTab(title)}!${column}${start}:${column}${last}`;
-      const data = await api.spreadsheets.values.get({ spreadsheetId: id, range });
-      const prompts = (data.data.values ?? []).flatMap(([value], index) => {
+      const values = await readColumn(index, start, last);
+      const prompts = values.flatMap((value, offset) => {
         const text = String(value ?? "");
-        const row = start + index;
-        return text.trim() ? [{ row, text }] : [];
+        return text.trim() ? [{ row: start + offset, text }] : [];
       });
       return { ...selection, prompts };
     },
   };
+}
+
+export async function openPublicPromptSheet(link: string, config: PromptSheetConfig) {
+  if (config.tab) throw new Error("For a link-accessible Sheet, clear SOURCE_TAB and copy the URL of the tab you want to benchmark.");
+  const { id, gid } = parseSheetLink(link);
+  const url = new URL(`https://docs.google.com/spreadsheets/d/${id}/export?format=csv`);
+  if (gid !== null) url.searchParams.set("gid", String(gid));
+
+  const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok || !response.headers.get("content-type")?.startsWith("text/csv")) {
+    throw new Error("Could not download the Sheet as CSV. Use a link that works without signing in, or set GOOGLE_CREDENTIALS_FILE for a private Sheet.");
+  }
+  const rows = Dataset.parseCsv((await response.text()).replace(/^\uFEFF/, ""));
+  return promptSource("the linked Sheet tab", rows[config.headerRow - 1] ?? [], config,
+    (index, start, last) => rows.slice(start - 1, last).map((row) => row[index]));
+}
+
+export async function openPromptSheet(api: sheets_v4.Sheets, link: string, config: PromptSheetConfig) {
+  const { id, gid } = parseSheetLink(link);
+  const document = await api.spreadsheets.get({
+    spreadsheetId: id,
+    fields: "sheets(properties(sheetId,title,sheetType,hidden,gridProperties(rowCount)))",
+  });
+  const tabs = (document.data.sheets ?? []).flatMap(({ properties }) =>
+    properties?.sheetType === "GRID" ? [properties] : [],
+  );
+  const tab = config.tab ? tabs.find(({ title }) => title === config.tab)
+    : gid === null ? tabs.find(({ hidden }) => !hidden)
+    : tabs.find(({ sheetId }) => sheetId === gid);
+  const title = tab?.title;
+  const maxRow = tab?.gridProperties?.rowCount;
+  if (!title || !maxRow) throw new Error("Could not find the source tab in the spreadsheet.");
+  if (config.headerRow > maxRow) throw new Error(`Header row exceeds the ${maxRow} rows in ${title}.`);
+
+  const range = `${quotedTab(title)}!${config.headerRow}:${config.headerRow}`;
+  const header = await api.spreadsheets.values.get({ spreadsheetId: id, range });
+  return promptSource(title, header.data.values?.[0] ?? [], config, async (index, start, last) => {
+    const column = columnLetter(index);
+    const range = `${quotedTab(title)}!${column}${start}:${column}${last}`;
+    const data = await api.spreadsheets.values.get({ spreadsheetId: id, range });
+    return (data.data.values ?? []).map(([value]) => value);
+  }, maxRow);
 }

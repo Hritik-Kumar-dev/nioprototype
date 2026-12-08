@@ -6,7 +6,7 @@
 import { join } from "node:path";
 import { Dataset } from "./src/dataset";
 import { Difficulty } from "./src/difficulty";
-import { TokenEnsemble } from "./src/token-counter";
+import { loadCalibrationTokenCount } from "./src/token-counter";
 
 const DATASET = join(import.meta.dir, "data", "difficulty-dataset.csv");
 const MODEL = join(import.meta.dir, "model", "difficulty-model.json");
@@ -22,16 +22,16 @@ if (model.isErr()) {
   console.error(model.error.message);
   process.exit(1);
 }
-const ensemble = await TokenEnsemble.load();
-if (ensemble.isErr()) {
-  console.error(ensemble.error.message);
+const count = await loadCalibrationTokenCount();
+if (count.isErr()) {
+  console.error(count.error.message);
   process.exit(1);
 }
 
 const cell = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s);
 const lines = ["id,prompt,type,original_difficulty,difficulty,tier"];
 for (const r of rows.value) {
-  const b = Difficulty.score(model.value, r.prompt, ensemble.value.mean);
+  const b = Difficulty.score(model.value, r.prompt, count.value);
   lines.push([r.id, cell(r.prompt), r.type, r.difficulty, b.difficulty.toFixed(2), b.tier].join(","));
 }
 await Bun.write(OUT, `${lines.join("\n")}\n`);

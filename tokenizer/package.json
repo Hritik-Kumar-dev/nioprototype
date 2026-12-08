@@ -1,6 +1,5 @@
 {
   "name": "tokenizer",
-  "module": "index.ts",
   "type": "module",
   "private": true,
   "devDependencies": {
@@ -16,7 +15,7 @@
     "better-result": "^3.0.1"
   },
   "scripts": {
-    "start": "bun index.ts",
+    "start": "bun benchmark.ts",
     "benchmark": "bun benchmark.ts",
     "difficulty": "bun difficulty.ts",
     "calibrate": "bun calibrate.ts",

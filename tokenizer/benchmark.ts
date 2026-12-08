@@ -1,41 +1,45 @@
 import { parseArgs } from "node:util";
 import { auth, sheets } from "@googleapis/sheets";
 import { copyResults, createResultsFile } from "./src/benchmark-results";
-import { openPromptSheet } from "./src/benchmark-sheet";
+import { openPromptSheet, openPublicPromptSheet, resultLayoutFor } from "./src/benchmark-sheet";
 import { benchmarkPrompt, checkModels, errorMessage, RUNS, type OllamaConfig } from "./src/ollama-benchmark";
 
-const modelFields = [
-  ["LFM 2.5", "MODEL_LFM_2_5"],
-  ["Llama 3.1", "MODEL_LLAMA_3_1"],
-  ["Mistral 7B", "MODEL_MISTRAL_7B"],
-  ["Granite 4.2", "MODEL_GRANITE_4_2"],
-  ["LFM3 Omni", "MODEL_LFM3_OMNI"],
-] as const;
+const SHEET_URL = "https://docs.google.com/spreadsheets/d/1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo/edit?gid=1167228610#gid=1167228610";
+const GOOGLE_CREDENTIALS_FILE = "";
+const SOURCE_TAB = "";
+const PROMPT_HEADER = "";
+const HEADER_ROW = "";
 
-function env(key: string): string | undefined {
-  return process.env[key]?.trim() || undefined;
-}
+const OLLAMA_URL = "";
+const OLLAMA_OPTIONS = "";
+const OLLAMA_TIMEOUT_MS = "";
+const PARALLEL_MODELS = "";
 
-function positiveInt(key: string, fallback: number) {
-  const value = Number(env(key) ?? fallback);
-  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${key} must be a positive integer.`);
+const MODEL_IDS = {
+  "LFM 2.5": "",
+  "Llama 3.1": "",
+  "Mistral 7B": "",
+  "Granite 4.2": "",
+  "LFM3 Omni": "",
+};
+
+function positiveInt(name: string, setting: string, fallback: number) {
+  const value = setting.trim() ? Number(setting) : fallback;
+  if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${name} must be a positive integer.`);
   return value;
 }
 
 function readConfig(): OllamaConfig {
-  const models = modelFields.flatMap(([label, key]) => {
-    const id = env(key);
-    return id ? [{ label, id }] : [];
-  });
-  if (!models.length) throw new Error(`Set at least one model ID in tokenizer/.env.local. Model fields: ${modelFields.map(([, key]) => key).join(", ")}.`);
+  const models = Object.entries(MODEL_IDS).flatMap(([label, id]) => id.trim() ? [{ label, id: id.trim() }] : []);
+  if (!models.length) throw new Error("Set at least one entry in MODEL_IDS in tokenizer/benchmark.ts.");
 
-  const baseUrl = env("OLLAMA_URL") ?? "http://127.0.0.1:11434";
+  const baseUrl = OLLAMA_URL.trim() || "http://127.0.0.1:11434";
   const url = URL.parse(baseUrl);
   if (!url || !["http:", "https:"].includes(url.protocol) || url.search || url.hash) {
     throw new Error("OLLAMA_URL must be an HTTP or HTTPS base URL.");
   }
   let options: Record<string, unknown> | undefined;
-  const rawOptions = env("OLLAMA_OPTIONS");
+  const rawOptions = OLLAMA_OPTIONS.trim();
   if (rawOptions) {
     const parsed: unknown = JSON.parse(rawOptions);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -48,8 +52,8 @@ function readConfig(): OllamaConfig {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     models,
     options,
-    parallelism: positiveInt("BENCHMARK_PARALLEL_MODELS", 2),
-    timeoutMs: positiveInt("OLLAMA_TIMEOUT_MS", 600_000),
+    parallelism: positiveInt("PARALLEL_MODELS", PARALLEL_MODELS, 2),
+    timeoutMs: positiveInt("OLLAMA_TIMEOUT_MS", OLLAMA_TIMEOUT_MS, 600_000),
   };
 }
 
@@ -58,21 +62,22 @@ async function main() {
     prompt: { type: "string" },
     copy: { type: "boolean" },
     file: { type: "string" },
+    model: { type: "string" },
     help: { type: "boolean", short: "h" },
   } });
   if (values.help) {
     console.log("Run `bun run benchmark` to benchmark a Google Sheets range and save results locally.\n" +
       "Run `bun run benchmark --prompt \"Your prompt\"` to benchmark one prompt without Google Sheets.\n" +
-      "Run `bun run benchmark --copy` to copy the latest saved results. Use `--file <path>` to select an older run.\n" +
-      "Set your Ollama model IDs and Sheet URL in tokenizer/.env.local. See tokenizer/README.md for setup.");
+      "Run `bun run benchmark --copy` to copy the latest saved results. Use `--model <name>` to copy one model or `--file <path>` to choose a run.\n" +
+      "Set your Ollama model IDs and Sheet URL at the top of tokenizer/benchmark.ts.");
     return;
   }
   if (values.copy) {
     if (values.prompt !== undefined) throw new Error("Run --copy and --prompt as separate commands.");
-    await copyResults(values.file);
+    await copyResults(values.file, values.model);
     return;
   }
-  if (values.file !== undefined) throw new Error("Use --file with --copy.");
+  if (values.file !== undefined || values.model !== undefined) throw new Error("Use --file and --model with --copy.");
   const config = readConfig();
 
   if (values.prompt !== undefined) {
@@ -87,15 +92,21 @@ async function main() {
     return;
   }
 
-  const link = env("BENCHMARK_SHEET_URL");
-  if (!link) throw new Error("Set BENCHMARK_SHEET_URL in tokenizer/.env.local or use --prompt for a single prompt.");
-  const client = new auth.GoogleAuth({ scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"] });
-  const api = sheets({ version: "v4", auth: client });
-  const source = await openPromptSheet(api, link, {
-    tab: env("BENCHMARK_SOURCE_TAB"),
-    header: env("BENCHMARK_PROMPT_HEADER") ?? "Prompt",
-    headerRow: positiveInt("BENCHMARK_HEADER_ROW", 1),
-  });
+  const link = SHEET_URL.trim();
+  if (!link) throw new Error("Set SHEET_URL in tokenizer/benchmark.ts or use --prompt for a single prompt.");
+  const sheetConfig = {
+    tab: SOURCE_TAB.trim() || undefined,
+    header: PROMPT_HEADER.trim() || "Prompt",
+    headerRow: positiveInt("HEADER_ROW", HEADER_ROW, 1),
+  };
+  const keyFilename = GOOGLE_CREDENTIALS_FILE.trim();
+  const client = keyFilename ? new auth.GoogleAuth({
+    keyFilename,
+    scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+  }) : null;
+  const source = client
+    ? await openPromptSheet(sheets({ version: "v4", auth: client }), link, sheetConfig)
+    : await openPublicPromptSheet(link, sheetConfig);
 
   const lines = console[Symbol.asyncIterator]();
   let selection: Awaited<ReturnType<typeof source.readPrompts>>;
@@ -118,6 +129,7 @@ async function main() {
   const file = await createResultsFile({
     ...range,
     title: source.title,
+    layout: sheetConfig.tab ? undefined : resultLayoutFor(link),
     models: config.models,
     promptRows: prompts.map(({ row }) => row),
   });

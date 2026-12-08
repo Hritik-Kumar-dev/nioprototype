@@ -1,72 +1,21 @@
-# Token counter CLI
+# Ollama benchmark
 
-Interactive Bun CLI that counts the real tokens a query costs as input, and the tokens a response costs as output, for each model NIO talks about.
+Install the CLI dependencies with `npm run tokens:install` from the repo root. Set `SHEET_URL` and the exact installed `MODEL_IDS` in the constants at the top of `benchmark.ts`. A blank model ID skips that model.
 
-```bash
-npm run tokens:install   # from the repo root; installs this folder's dependencies
-npm run tokens           # pick a model (or all), paste the query, then the response
-npm run tokens:test
-npm run tokens:typecheck
-```
-
-Or run it directly from this folder:
-
-```bash
-bun install
-bun run start
-```
-
-Pick a model by number, or pick `7` to count every model at once. Then paste the query, finish with a line containing only `.`, paste the response, and finish the same way. The final table shows input, output and total tokens per model, plus how the count was obtained.
-
-## How the counts are computed
-
-Each model maps to a tokenizer source in `src/model.ts`, and `src/token-counter.ts` loads that source:
-
-| Model          | Vendor     | Weights      | Tokenizer                                | Accuracy                                                    |
-| -------------- | ---------- | ------------ | ---------------------------------------- | ----------------------------------------------------------- |
-| Claude Opus 5.5 | Anthropic | Closed       | Anthropic Opus 5 codec, vendored offline | Matches `/v1/messages/count_tokens` content count            |
-| GPT-6.1 Sol    | OpenAI     | Closed       | `o200k_base` tiktoken BPE                | Assumed; OpenAI has not published a GPT-6 tokenizer          |
-| GPT-6 Luna     | OpenAI     | Closed       | `o200k_base` tiktoken BPE                | Assumed; OpenAI has not published a GPT-6 tokenizer          |
-| Kimi K3.1 Pro  | Moonshot AI | Open weights | Official `tokenizer.json` from the Hub    | Exact                                                        |
-| DeepSeek V4.1  | DeepSeek   | Open weights | Official `tokenizer.json` from the Hub    | Exact                                                        |
-| GLM-5.3        | Z.ai       | Open weights | Official `tokenizer.json` from the Hub    | Exact                                                        |
-
-- **Claude Opus 5.5** uses a vendored port of Anthropic's tokenizer in `vendor/ai-tokenizer/`, so it needs no network access.
-- **GPT-6.1 Sol / GPT-6 Luna** use OpenAI's public `o200k_base` BPE encoding through `ai-tokenizer`. It is the closest published encoding, not a confirmed GPT-6 tokenizer, so treat those numbers as estimates.
-- **Kimi K3.1 Pro, DeepSeek V4.1, GLM-5.3** download the model's own `tokenizer.json` and `tokenizer_config.json` from Hugging Face on first use and cache them in `.cache/tokenizers/`. Later runs are offline. Encoding runs with `add_special_tokens: false`, so counts are raw text only.
-
-## What the numbers do not include
-
-These are raw text token counts. A real API call also bills a small chat-template overhead per message (role markers, separators), and reasoning models bill hidden thinking tokens as output on top of the visible response. For exact provider-side numbers, use the provider's own counting endpoint (for example Anthropic's `/v1/messages/count_tokens`).
-
-## Ollama benchmark
-
-Install the CLI dependencies with `npm run tokens:install` from the repo root. Add the fields below to `tokenizer/.env.local` and fill in the Sheet link and the exact IDs of the models installed on your Ollama server. A blank model field skips that model.
-
-```dotenv
-BENCHMARK_SHEET_URL=
-GOOGLE_APPLICATION_CREDENTIALS=
-OLLAMA_URL=
-MODEL_LFM_2_5=
-MODEL_LLAMA_3_1=
-MODEL_MISTRAL_7B=
-MODEL_GRANITE_4_2=
-MODEL_LFM3_OMNI=
-```
-
-For Sheet mode, enable the Google Sheets API and give the Google identity running the CLI Viewer access to the Sheet. With a service account, set `GOOGLE_APPLICATION_CREDENTIALS` to the absolute path of its credentials file. The CLI also accepts existing Application Default Credentials authorized for Sheets. [Google Sheets API scopes](https://developers.google.com/workspace/sheets/api/scopes)
+If the Sheet link opens without signing in, leave `GOOGLE_CREDENTIALS_FILE` blank. The CLI downloads the selected tab as CSV. For a private Sheet, set `GOOGLE_CREDENTIALS_FILE` to the absolute path of a service account credentials file, enable the Google Sheets API, and give the service account Viewer access to the Sheet. [Google Sheets access](https://developers.google.com/chart/interactive/docs/spreadsheets#Authorization)
 
 ```bash
 npm run tokens:benchmark
 npm run tokens:benchmark -- --copy
+npm run tokens:benchmark -- --copy --model "LFM 2.5"
 npm run tokens:benchmark -- --prompt "Why is the sky blue?"
 ```
 
-In Sheet mode, the CLI reads the tab linked by `gid`, or the first visible tab for a link without `gid`. It looks for a `Prompt` header in row 1. Enter inclusive row numbers such as `1` and `500`, or cell addresses such as `B2` and `B500` in the prompt column. The CLI saves each finished prompt to a local file under `tokenizer/.cache/ollama-benchmark/`. The single-prompt command saves a file too and prints the runs as JSON. It works without Google credentials.
+In Sheet mode, the CLI reads the tab linked by `gid`, or uses the Sheet's default tab for a link without `gid`. It looks for a `Prompt` header in row 1. Enter inclusive row numbers such as `1` and `500`, or cell addresses such as `B2` and `B500` in the prompt column. The CLI saves each finished prompt to a local file under `tokenizer/.cache/ollama-benchmark/`. The single-prompt command saves a file too and prints the runs as JSON. It works without Google credentials.
 
-On macOS, `--copy` loads the latest results file into the clipboard as a tab-separated grid. Select the first result column on the row you started benchmarking, such as `C2` for a benchmark beginning at `B2` with results starting in column C. Press ⌘V with the cell selected. The grid preserves blank prompt rows and includes column headings if you selected the prompt header row. For an earlier run, add `--file /absolute/path/to/run.ndjson`. You can copy an interrupted run through its last finished prompt and any blank rows before the next pending prompt.
+On macOS, `--copy` loads the latest results file. For the configured Sheet, prompts start at `B4` and the model blocks begin at `S`, `AG`, `AU`, `BI` and `BW`. The command prints the exact starting cell. Use `--model` to copy a single block, or copy adjacent blocks together. For an earlier run, add `--file /absolute/path/to/run.ndjson`. Blank prompt rows stay in place.
 
-The paste grid puts configured models left to right in the order listed above. Each model uses 48 columns, with response, TTFT, latency, input tokens, output tokens and status repeated for each of its eight runs. In the pasted copy, line breaks and tabs inside responses appear as `\n` and `\t` to keep the grid aligned. Text exceeding the Sheets cell limit is shortened and flagged in its status cell. The local file keeps the original text.
+Each block fills Response 1–8, puts eight TTFT values in `TTFL`, eight counts each in `Input Token` and `Output Token`, and eight latency values in `Extra`. Timings are in milliseconds and values follow run order. The grid includes empty `Difficulty` and `Rating` cells. Paste only over cells you intend to replace. Other Sheets and single-prompt runs use the full 48-column grid per model, with six fields per run. For every layout, embedded line breaks and tabs appear as `\n` and `\t`, and the local results file keeps the original text.
 
 The CLI sends eight independent text chat requests per prompt and model, with `think: false` on every request. It runs the repeats for each model sequentially and runs up to two models at a time by default. TTFT is client wall time to the first streamed response text. Latency is client wall time to Ollama's completion event. Both are in milliseconds and can include Ollama queueing and model loading. Each failed run stays in its original slot with its error and any partial response.
 
@@ -83,12 +32,12 @@ Token counts come from the loaded model's tokenizer via `prompt_eval_count` and 
 | Optional field | Default or effect |
 | --- | --- |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` |
-| `OLLAMA_OPTIONS` | JSON object of Ollama generation options. Blank uses the installed model's settings. |
+| `OLLAMA_OPTIONS` | JSON string with Ollama generation options. Blank uses the installed model's settings. |
 | `OLLAMA_TIMEOUT_MS` | `600000` per request |
-| `BENCHMARK_PARALLEL_MODELS` | `2` |
-| `BENCHMARK_SOURCE_TAB` | Overrides the tab selected by the link |
-| `BENCHMARK_PROMPT_HEADER` | `Prompt` |
-| `BENCHMARK_HEADER_ROW` | `1` |
+| `PARALLEL_MODELS` | `2` |
+| `SOURCE_TAB` | Overrides the tab name for a private Sheet using a credentials file. For links that open without signing in, use the URL of the tab you want. |
+| `PROMPT_HEADER` | `Prompt` |
+| `HEADER_ROW` | `1` |
 
 ## Difficulty score
 
@@ -111,7 +60,7 @@ difficulty = Σ P(type | prompt) · base(type)  +  wₜ · (ln(1 + T) − T̄)  
 | ------------------ | ----------------------------------------------------------------------------------------- |
 | `P(type │ prompt)` | Probability the prompt is math, code, translation, ... from a Naive Bayes word classifier |
 | `base(type)`       | Difficulty of a typical-length prompt of that type                                        |
-| `T`                | Prompt length in tokens, averaged across the six models' tokenizers                       |
+| `T`                | Prompt length in tokens, averaged across the six tokenizers used for calibration          |
 | `N`                | Count of numbers in the prompt (`12`, `3.5`, `2/9`): each is a value the model must use    |
 | `T̄`, `N̄`           | Dataset averages of `ln(1 + T)` and `ln(1 + N)`, so a typical prompt adds 0 for each      |
 | `wₜ`, `wₙ`          | Weights fitted by least squares                                                           |
@@ -121,7 +70,7 @@ The output uses the dataset's own scale. It is a z-score: 0 is the average promp
 **Step 1: task type.** Multinomial Naive Bayes, trained on the dataset's labelled types:
 `P(type | prompt) ∝ P(type) · Π P(word | type)`, with Laplace smoothing `P(word | type) = (count + 1) / (words in type + vocabulary)`. Every number counts as one `<num>` word. The type term is the probability-weighted average of the bases, so an unsure guess sits between types instead of jumping.
 
-**Step 2: length.** Each of the six tokenizers above counts the prompt; `T` is their mean.
+**Step 2: length.** The difficulty scorer uses the mean count across the tokenizer sources in `src/token-counter.ts`, which match the calibration data.
 
 **Step 3: numbers.** A regex counts the numeric values in the prompt.
 
@@ -185,7 +134,6 @@ This writes `data/difficulty-recomputed.csv`, which holds every prompt's difficu
 ## Layout
 
 ```
-index.ts               interactive prompt and result table
 benchmark.ts           local Ollama benchmark for Sheet ranges or one prompt
 difficulty.ts          prompt difficulty CLI, prints each step of the formula
 calibrate.ts           fits the difficulty formula to the dataset
@@ -195,8 +143,7 @@ src/least-squares.ts   linear least squares solver
 src/dataset.ts         CSV parser for the labelled dataset
 data/                  labelled prompts used for fitting
 model/                 fitted difficulty model
-src/model.ts           the model list and each model's tokenizer source
-src/token-counter.ts   loading and counting for every tokenizer kind
-test/                  Bun tests, with a recorded Claude count fixture
-vendor/ai-tokenizer/   offline Claude Opus 5 tokenizer port
+src/token-counter.ts   tokenizer sources and counting for difficulty calibration
+test/                  Bun tests, including recorded calibration counts
+vendor/ai-tokenizer/   offline codec used by difficulty calibration
 ```

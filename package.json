@@ -11,7 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc -b",
     "tokens:install": "cd tokenizer && bun install",
-    "tokens": "cd tokenizer && bun run start",
+    "tokens": "cd tokenizer && bun run benchmark",
     "tokens:benchmark": "cd tokenizer && bun run benchmark",
     "tokens:test": "cd tokenizer && bun run test",
     "tokens:typecheck": "cd tokenizer && bun run typecheck",

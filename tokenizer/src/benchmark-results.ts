@@ -4,6 +4,7 @@ import { RUNS, type benchmarkPrompt, type BenchmarkModel, type BenchmarkRun } fr
 
 type Selection = {
   title?: string;
+  layout?: { firstDataRow: number; columns: Record<string, string> };
   first: number;
   last: number;
   headerRow?: number;
@@ -55,7 +56,26 @@ function runCells(run: BenchmarkRun) {
     fitCell(clipboardText(status))];
 }
 
-export async function copyResults(file?: string) {
+function sheetRunCells(runs: BenchmarkRun[]) {
+  const responses = runs.map(({ response }) => {
+    const text = clipboardText(response);
+    const suffix = " [Shortened for Sheets. Full text in the results file.]";
+    return text.length > cellLimit
+      ? text.slice(0, cellLimit - suffix.length).replace(/[\uD800-\uDBFF]$/, "") + suffix
+      : text;
+  });
+  return [
+    ...responses,
+    JSON.stringify(runs.map(({ ttftMs }) => ttftMs)),
+    "", // Difficulty
+    "", // Rating
+    JSON.stringify(runs.map(({ inputTokens }) => inputTokens)),
+    JSON.stringify(runs.map(({ outputTokens }) => outputTokens)),
+    `Latency (ms) ${JSON.stringify(runs.map(({ latencyMs }) => latencyMs))}`,
+  ];
+}
+
+export async function copyResults(file?: string, modelName?: string) {
   const path = file ? resolve(file) : await latestResultsFile();
   const lines = (await Bun.file(path).text()).split("\n");
   lines.pop(); // Ignore a partial write if the benchmark was interrupted.
@@ -71,25 +91,48 @@ export async function copyResults(file?: string) {
   }
   if (!savedRows.size) throw new Error(`No finished prompts in ${path}.`);
 
-  const { first, last, models } = selection;
+  const { last, models, layout } = selection;
+  const first = Math.max(selection.first, layout?.firstDataRow ?? 1);
   const firstMissing = selection.promptRows.find((row) => !savedRows.has(row));
   const end = firstMissing === undefined ? last : firstMissing - 1;
-  const headers = models.flatMap(({ label }) => Array.from({ length: RUNS }, (_, index) =>
+  if (end < first) throw new Error(`No finished prompt rows to paste from ${path}.`);
+
+  let selected = models.filter(({ label, id }) => !modelName || label.toLowerCase() === modelName.toLowerCase() || id === modelName);
+  if (!selected.length) throw new Error(`No saved results for ${modelName}. Choose ${models.map(({ label }) => label).join(", ")}.`);
+  if (modelName && selected.length > 1) throw new Error("Use the model's display name to select one results block.");
+  let pasteColumn: string | undefined;
+  if (layout) {
+    const labels = Object.keys(layout.columns);
+    selected = selected.toSorted((a, b) => labels.indexOf(a.label) - labels.indexOf(b.label));
+    const start = labels.indexOf(selected[0]!.label);
+    if (start < 0 || selected.some(({ label }, index) => label !== labels[start + index])) {
+      throw new Error("These model blocks are separated in the Sheet. Use --copy --model with one model name at a time.");
+    }
+    pasteColumn = layout.columns[selected[0]!.label];
+  }
+  const headers = selected.flatMap(({ label }) => Array.from({ length: RUNS }, (_, index) =>
     metrics.map((metric) => `${label} Run ${index + 1} ${metric}`),
   ).flat());
-  const blank = Array<string>(headers.length).fill("").join("\t");
+  const modelWidth = layout ? RUNS + 6 : RUNS * metrics.length;
+  const blank = Array<string>(modelWidth).fill("");
   const tsv = Array.from({ length: end - first + 1 }, (_, offset) => {
     const row = first + offset;
-    if (row === selection.headerRow) return headers.join("\t");
+    if (!layout && row === selection.headerRow) return headers.join("\t");
     const saved = savedRows.get(row);
-    return saved ? saved.results.flatMap(({ runs }) => runs.flatMap(runCells)).join("\t") : blank;
+    return selected.flatMap(({ label }) => {
+      const runs = saved?.results.find(({ model }) => model.label === label)?.runs;
+      if (!runs) return blank;
+      return layout ? sheetRunCells(runs) : runs.flatMap(runCells);
+    }).join("\t");
   }).join("\n");
 
   const copy = Bun.spawn(["pbcopy"], { stdin: new Blob([tsv]), stdout: "ignore", stderr: "inherit" });
   if (await copy.exited !== 0) throw new Error("Could not copy the benchmark results to the clipboard.");
 
-  console.log(`Copied ${end - first + 1} rows by ${headers.length} columns from ${path}.`);
-  if (selection.title) {
+  console.log(`Copied ${end - first + 1} rows by ${selected.length * modelWidth} columns from ${path}.`);
+  if (pasteColumn) {
+    console.log(`Paste into ${pasteColumn}${first} on the linked Sheet tab. The block covers rows ${first}–${end}.`);
+  } else if (selection.title) {
     const rows = first === end ? `row ${first}` : `rows ${first}–${end}`;
     console.log(`In ${selection.title}, select the first result column on row ${first} and paste. The block covers ${rows}.`);
   }
