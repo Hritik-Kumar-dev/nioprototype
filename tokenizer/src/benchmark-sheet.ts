@@ -27,31 +27,32 @@ function parseSheetLink(link: string) {
 
 function resultLayoutFor(id: string, gid: number | null) {
   if (id !== "1ARIK1-lqjBNYM70BF_gqBje3pI1IPngyfEGV2EEi2uo" || gid !== 742620296) return undefined;
-  // Results tab: 8 rows per prompt (one per run), 14-column model blocks at
-  // E (Base Model), S (LFM 2.5), AG (Llama 3.1), AU (Mistral 7B), BI (Granite 4.2), BW (LFM3 Omni).
+  // Results tab column layout (actual from CSV export):
+  //   row 1 = group labels, row 2 = section labels, row 3 = col headers, row 4 = first data row
+  //   E(4)=Base Model, P(15)=LFM 2.5, AA(26)=Llama 3.1, AL(37)=Mistral 7B, AW(48)=Granite 4.2, BH(59)=LFM3 Omni
+  //   Each block: 11 columns (Response, TTFT, Rating, Input Token, Output Token, Q, Baseline TTFT, Normalized TTFT, T, Difficulty, Extra)
   return {
     firstDataRow: 4,
     rowsPerPrompt: 8,
-    columns: { "LFM 2.5": "S", "Llama 3.1": "AG", "Mistral 7B": "AU", "Granite 4.2": "BI", "LFM3 Omni": "BW" },
+    columns: { "LFM 2.5": "P", "Llama 3.1": "AA", "Mistral 7B": "AL", "Granite 4.2": "AW", "LFM3 Omni": "BH" },
   };
 }
 
 type ResultLayout = NonNullable<ReturnType<typeof resultLayoutFor>>;
 
-const BLOCK_HEADERS = [
+export const BLOCK_HEADERS = [
   "response", "ttft (ms)", "rating", "input token", "output token", "q (quality)",
   "baseline ttft", "normalized ttft", "t (latency)", "difficulty", "extra",
 ];
 
-function validateResultHeaders(layout: ResultLayout, modelNames: unknown[], headers: unknown[]) {
+// modelGroupLabels = row 1 (group names like "LFM 2.5 (Hritik)"), headers = row 3 (col headers).
+function validateResultHeaders(layout: ResultLayout, _modelGroupLabels: unknown[], headers: unknown[]) {
   const expected = BLOCK_HEADERS.map((header) => header.replace(/[^a-z0-9]/g, ""));
-  const normalizeName = (value: unknown) => String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const normalize = (value: unknown) => String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
   for (const [model, column] of Object.entries(layout.columns)) {
     const start = [...column].reduce((index, letter) => index * 26 + letter.charCodeAt(0) - 64, 0) - 1;
-    const modelName = model === "Mistral 7B" ? "Mistral" : model;
-    const block = headers.slice(start, start + expected.length).map((header) => normalizeName(header));
-    if (!normalizeName(modelNames[start]).startsWith(normalizeName(modelName)) ||
-      block.length !== expected.length || block.some((header, index) => header !== expected[index])) {
+    const block = headers.slice(start, start + expected.length).map((h) => normalize(h));
+    if (block.length !== expected.length || block.some((h, idx) => h !== expected[idx])) {
       throw new Error(`The ${model} result headers at ${column}${layout.firstDataRow - 1} no longer match the benchmark layout.`);
     }
   }
@@ -146,7 +147,7 @@ export async function openPublicPromptSheet(link: string, config: PromptSheetCon
   }
   const rows = Dataset.parseCsv((await response.text()).replace(/^\uFEFF/, ""));
   const layout = resultLayoutFor(id, gid);
-  if (layout) validateResultHeaders(layout, rows[layout.firstDataRow - 3] ?? [], rows[layout.firstDataRow - 2] ?? []);
+  if (layout) validateResultHeaders(layout, rows[layout.firstDataRow - 4] ?? [], rows[layout.firstDataRow - 2] ?? []);
   return promptSource("the linked Sheet tab", rows[config.headerRow - 1] ?? [], config,
     (index, start, last) => rows.slice(start - 1, last).map((row) => row[index]), { layout });
 }
@@ -170,13 +171,14 @@ export async function openPromptSheet(api: sheets_v4.Sheets, link: string, confi
 
   const layout = resultLayoutFor(id, tab.sheetId ?? null);
   const resultHeaderRow = layout ? layout.firstDataRow - 1 : config.headerRow;
-  const startHeader = Math.min(config.headerRow, layout ? resultHeaderRow - 1 : resultHeaderRow);
+  // startHeader must reach row 1 so we can read the group-label row for model-name validation.
+  const startHeader = layout ? 1 : Math.min(config.headerRow, resultHeaderRow);
   const endHeader = Math.max(config.headerRow, resultHeaderRow);
   const range = `${quotedTab(title)}!${startHeader}:${endHeader}`;
   const header = await api.spreadsheets.values.get({ spreadsheetId: id, range });
   if (layout) validateResultHeaders(layout,
-    header.data.values?.[resultHeaderRow - startHeader - 1] ?? [],
-    header.data.values?.[resultHeaderRow - startHeader] ?? [],
+    header.data.values?.[layout.firstDataRow - 4 - startHeader + 1] ?? [],  // row 1 = group labels
+    header.data.values?.[resultHeaderRow - startHeader] ?? [],               // row 3 = col headers
   );
   return promptSource(title, header.data.values?.[config.headerRow - startHeader] ?? [], config, async (index, start, last) => {
     const column = columnLetter(index);

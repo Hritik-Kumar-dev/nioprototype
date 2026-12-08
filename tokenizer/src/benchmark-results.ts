@@ -88,11 +88,11 @@ function runCells(run: BenchmarkRun) {
     fitCell(clipboardText(status))];
 }
 
-// Results-tab block: 14 columns per model — 11 used plus the 3-column gap before
-// the next model block. Columns in order: Response, TTFT (ms), Rating, Input Token,
-// Output Token, Q (Quality), Baseline TTFT, Normalized TTFT, T (Latency), Difficulty,
-// Extra, then 3 empty columns. Evaluation columns stay blank for manual scoring.
-const BLOCK_WIDTH = 14;
+// Results-tab block: 11 columns per model (no gap — blocks are adjacent).
+// Columns: Response, TTFT (ms), Rating, Input Token, Output Token,
+// Q (Quality), Baseline TTFT, Normalized TTFT, T (Latency), Difficulty, Extra.
+// Evaluation columns stay blank for manual scoring.
+const BLOCK_WIDTH = 11;
 
 function sheetRunRow(run: BenchmarkRun) {
   const extra = run.issue ? `Issue: ${run.issue}` : `Latency (ms) ${run.latencyMs ?? ""}`;
@@ -108,7 +108,6 @@ function sheetRunRow(run: BenchmarkRun) {
     "", // T (Latency)
     "", // Difficulty
     fitCell(clipboardText(extra)),
-    "", "", "",
   ];
 }
 
