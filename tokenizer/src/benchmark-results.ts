@@ -2,6 +2,23 @@ import { appendFile, mkdir, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { RUNS, type benchmarkPrompt, type BenchmarkModel, type BenchmarkRun } from "./ollama-benchmark";
 
+type ClipboardCommand = { file: string; args: string[] };
+
+function clipboardCommand(): ClipboardCommand {
+  if (process.platform === "darwin") return { file: "pbcopy", args: [] };
+  if (process.platform === "win32") return { file: "clip", args: [] };
+  return { file: "xclip", args: ["-selection", "clipboard"] };
+}
+
+async function copyToClipboard(text: string): Promise<string> {
+  const command = clipboardCommand();
+  const copy = Bun.spawn([command.file, ...command.args], { stdin: new Blob([text]), stdout: "ignore", stderr: "inherit" });
+  if (await copy.exited === 0) return "clipboard";
+  const fallback = resolve("benchmark-results.tsv");
+  await writeFile(fallback, text);
+  return fallback;
+}
+
 type Selection = {
   title?: string;
   layout?: { firstDataRow: number; columns: Record<string, string> };
@@ -126,10 +143,13 @@ export async function copyResults(file?: string, modelName?: string) {
     }).join("\t");
   }).join("\n");
 
-  const copy = Bun.spawn(["pbcopy"], { stdin: new Blob([tsv]), stdout: "ignore", stderr: "inherit" });
-  if (await copy.exited !== 0) throw new Error("Could not copy the benchmark results to the clipboard.");
+  const destination = await copyToClipboard(tsv);
+  if (destination === "clipboard") {
+    console.log(`Copied ${end - first + 1} rows by ${selected.length * modelWidth} columns from ${path}.`);
+  } else {
+    console.log(`No clipboard tool found (install xclip on Linux, pbcopy is built into macOS). Wrote ${end - first + 1} rows to ${destination} — paste its contents starting at the cell below.`);
+  }
 
-  console.log(`Copied ${end - first + 1} rows by ${selected.length * modelWidth} columns from ${path}.`);
   if (pasteColumn) {
     console.log(`Paste into ${pasteColumn}${first} on the linked Sheet tab. The block covers rows ${first}–${end}.`);
   } else if (selection.title) {
